@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: wefridge-criterion-9
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/locations
