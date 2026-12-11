@@ -1,6 +1,7 @@
-# wefridge-criterion-9
-WeFridge donor drop-off demo for SS15 and SS18. Open the live preview from the README.
+# WeFridge donor drop-off demo
 
-[Open the WeFridge donor demo in Safari](https://findarticles-survival-friends-literature.trycloudflare.com/)
+[Open WeFridge in iPhone Safari](https://wefridge-criterion-9.onrender.com/)
 
-This temporary preview runs while the demo computer and its tunnel are online.
+Scan an SS15 or SS18 fridge QR code to start a donation. Review the suggested food name before confirming your drop-off.
+
+This demo runs on Render Free. The first visit after inactivity may take a minute to load. Demo batches use temporary storage and may reset when the service restarts.
