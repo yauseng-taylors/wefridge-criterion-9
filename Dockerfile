@@ -5,7 +5,7 @@ RUN python3 -m venv .venv && .venv/bin/pip install --no-cache-dir onnxruntime==1
 ARG MODEL=https://huggingface.co/onnx-community/swin-finetuned-food101-ONNX/resolve/e5e50bfc6425aa546f3b4421ca8bd79d0dd610b8
 RUN mkdir model && cd model && for file in config.json preprocessor_config.json onnx/model_int8.onnx; do curl --fail --location --retry 3 "$MODEL/$file" -O || exit 1; done
 COPY assets/ ./assets/
-COPY app.js index.html style.css stickers.html server.mjs recognition.mjs classify.py ./
+COPY app.js index.html style.css stickers.html server.mjs recognition.mjs food-groups.mjs classify.py ./
 RUN mkdir -p data && chown node:node data
 USER node
 ENV OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1

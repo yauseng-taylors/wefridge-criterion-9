@@ -10,8 +10,8 @@ await mkdir(new URL('data/',root),{recursive:true});
 const db = new DatabaseSync(fileURLToPath(new URL('data/batches.sqlite',root)));
 db.exec('CREATE TABLE IF NOT EXISTS batches (code TEXT PRIMARY KEY, visit TEXT UNIQUE, record TEXT NOT NULL)');
 const fridges = ['SS15','SS18'];
-const files = ['index.html','style.css','app.js','stickers.html','assets/jsQR.js','assets/SS15.png','assets/SS18.png','assets/guide.jpg','assets/food.jpg'];
-const mime = {html:'text/html',css:'text/css',js:'text/javascript',png:'image/png',jpg:'image/jpeg'};
+const files = ['index.html','style.css','app.js','food-groups.mjs','stickers.html','assets/jsQR.js','assets/SS15.png','assets/SS18.png','assets/guide.jpg','assets/food.jpg'];
+const mime = {html:'text/html',css:'text/css',js:'text/javascript',mjs:'text/javascript',png:'image/png',jpg:'image/jpeg'};
 function json(res,status,data){
   res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});
   res.end(JSON.stringify(data));
@@ -32,7 +32,9 @@ async function publish(req,res){
     return json(res,400,{error:'Check the batch details.'});
   const existing=db.prepare('SELECT record FROM batches WHERE visit=?').get(input.visit);
   if(existing)return json(res,200,JSON.parse(existing.record));
-  const record={code:randomUUID(),fridge:input.fridge,label:input.label.trim(),portions:input.portions,
+  const detail=value=>typeof value==='string'?value.trim().slice(0,160):'';
+  const halal=['Halal','Non-halal'].includes(input.halal)?input.halal:'Unsure';
+  const record={type:detail(input.type),categories:detail(input.categories),allergens:detail(input.allergens),halal,code:randomUUID(),fridge:input.fridge,label:input.label.trim(),portions:input.portions,
     match:input.match,photo:input.photo,created:new Date().toISOString()};
   db.prepare('INSERT INTO batches VALUES (?,?,?)').run(record.code,input.visit,JSON.stringify(record));
   json(res,201,record);

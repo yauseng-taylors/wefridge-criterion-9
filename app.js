@@ -1,6 +1,8 @@
+import {mapFood} from './food-groups.mjs';
 const app=document.querySelector('#app');
 const status=document.querySelector('#status');
 const sound=document.querySelector('#sound');
+const portionText=count=>count+(count===1?' portion':' portions');
 const fridges=['SS15','SS18'];
 let draft={},audio,enabled=true,busy=false,screenVersion=0;
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -182,7 +184,7 @@ function outcomeIcon(kind){
   return '<span data-feedback aria-hidden="true" class="outcome '+kind+'"><svg viewBox="0 0 40 40">'+mark+'</svg>'+confetti+'</span>';
 }
 function identified(id){
-  draft={fridge:id,visit:crypto.randomUUID(),photo:'',label:'',suggestion:'',portions:5};
+  draft={fridge:id,visit:crypto.randomUUID(),photo:'',label:'',suggestion:'',portions:1};
   if(id==='SS18'){
     screen('Fridge check-in','SS18 Community Fridge','<section class="warning" role="alert">'+outcomeIcon('outside')+'<h2>Outside the 100 m drop-off area</h2><p>You’re too far from SS18 to post food. Scan the QR code at a nearby fridge to continue.</p></section>'+button('again','Scan another fridge',true)+link('home','Donor workspace'));
     playCue('outside');
@@ -207,11 +209,11 @@ function foodPhoto(){
   };
 }
 function reviewPhoto(){
-  task('Review your photo','Within 100 m · '+draft.fridge+' Community Fridge',card('You’re at the right fridge','<p>Your donation will appear on the SS15 Community Fridge page once confirmed.</p>','forest','Check-in verified')+card('Your food photo','<p>Use the photo below to create a pending label.</p>','sage')+previewPhoto(),button('use','Use this food photo',true)+button('retryPhoto','Retake photo'));
+  task('Review your photo','Within 100 m · '+draft.fridge+' Community Fridge',card('You’re at the right fridge','<p>Your donation will appear on the SS15 Community Fridge page once confirmed.</p>','forest','Check-in verified')+card('Your food photo','<p>WeFridge will suggest a food name and typical food tags. Check them against your ingredients.</p>','sage')+previewPhoto(),button('use','Use this food photo',true)+button('retryPhoto','Retake photo'));
   on('use',analysePhoto);on('retryPhoto',foodPhoto);
 }
 async function analysePhoto(){
-  draft.label='';draft.suggestion='';draft.score=null;
+  draft.label='';draft.suggestion='';draft.score=null;draft.provider='';draft.type='';draft.categories='';draft.customTags=false;draft.customType=false;draft.allergens='';draft.halal='Unsure';
   task('Identifying the food','Checking your photo against food categories.',
     '<div class="analysing">'+previewPhoto()+'<i class="scan-line" aria-hidden="true"></i></div>',
     button('manual','Enter food name manually'));
@@ -220,42 +222,86 @@ async function analysePhoto(){
   try{
     const result=await api('/api/recognise',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo:draft.photo})});
     if(version!==screenVersion)return;
+    draft.provider=result.provider;
+    if(!result.label)throw Error('No food identified. Try another photo or enter the details manually.');
+    draft.type=result.type||'';
+    draft.categories=(result.categories||[]).join(', ');
+    draft.allergens='';
     draft.suggestion=result.label;draft.score=result.score;draft.label=result.label;review();
-    playCue(result.score < 0.5 ? 'checkLabel' : 'suggestion');
+    playCue(Number.isFinite(result.score) && result.score < 0.5 ? 'checkLabel' : 'suggestion');
   }catch(err){
     if(version!==screenVersion)return;
-    task('Review the food label',escape(err.message),previewPhoto(),button('manual','Enter food name',true)+button('retry','Try recognition again'));
-    on('manual',editLabel);on('retry',analysePhoto);playCue('error');
+    task('Review the food label',escape(err.message),previewPhoto(),button('manual','Enter food name',true)+button('retry','Try recognition again')+button('retake','Retake photo'));
+    on('manual',editLabel);on('retry',analysePhoto);on('retake',foodPhoto);playCue('error');
   }
 }
 function confidenceBar(){
   if (!draft.suggestion || !Number.isFinite(draft.score)) return '';
   const percent = Math.floor(Math.min(1, Math.max(0, draft.score)) * 100);
-  return '<div data-feedback class="confidence"><div>AI confidence <strong>'+percent+'%</strong></div>'+
+  return '<div data-feedback class="confidence"><div>Food name confidence <strong>'+percent+'%</strong></div>'+
     '<div class="track" aria-hidden="true"><div style="width:'+percent+'%"></div></div></div>';
 }
+function foodDetails(b,confirmed=true){
+  const lines=[['Food type',b.type],['Food tags',b.categories],['Possible allergens',b.allergens]];
+  if(confirmed&&b.halal)lines.push(['Halal status (donor declaration)',b.halal]);
+  return lines.filter(([,v])=>v).map(([k,v])=>'<p><strong>'+k+'</strong> · '+escape(v)+'</p>').join('');
+}
 function review(){
-  const uncertain = draft.suggestion && draft.score < 0.5;
+  const uncertain = Number.isFinite(draft.score) && draft.score < 0.5;
   const guidance = uncertain ? 'Low confidence. Check the food name before continuing.' : 'Check the suggested name against your food.';
   task('Review the food label','Compare the suggested name with the food you brought.',previewPhoto()
-    +card(escape(draft.suggestion||'No suggestion'),confidenceBar()+'<p>'+guidance+'</p>',uncertain?'warning':'forest','AI suggestion')
-    +card('Donor’s label','<p>'+draft.portions+' portions</p>','sage'),
-    (draft.suggestion?button('correct','Use suggested name',true):'')+button('custom','Edit food details')+button('retake','Back to photo'));
-  on('correct',()=>{draft.label=draft.suggestion;correction()});on('custom',editLabel);on('retake',reviewPhoto);
+    +card(escape(draft.suggestion||'No suggestion'),confidenceBar()+foodDetails(draft,false)+'<p>'+guidance+'</p>',uncertain?'warning':'forest',escape(draft.provider||'Manual review'))
+    +card('Donor’s label','<p>'+portionText(draft.portions)+'</p>','sage'),
+    (draft.suggestion?button('correct','Review suggested details',true):button('custom','Edit food details',true))+button('retake','Back to photo'));
+  on('correct',editLabel);on('custom',editLabel);on('retake',reviewPhoto);
+}
+const foodTags=['Grains','Protein','Dairy','Fruit','Vegetables','Other'];
+function tagPicker(){
+  const choices=foodTags.map(tag=>'<label><input type="checkbox" name="foodTag" value="'+tag+'">'+tag+'</label>').join('');
+  return '<fieldset class="food-tags"><legend>Food tags</legend><small id="mapping" aria-live="polite"></small><div>'+choices+'</div></fieldset>';
 }
 function editLabel(){
-  task('Edit food details','Enter the name and quantity on your container.','<form id="detailsForm"><label>Food name<input id="label" required maxlength="80"></label><label>Portions<input id="portions" type="number" required min="1" max="100"></label></form>',
-    '<button class="primary" form="detailsForm">Review correction</button>'+button('cancel','Back'));
+  const fromConfirmation=Boolean(document.querySelector('#continue'));
+  task('Edit food details','Check the suggested tags against your ingredients.','<form id="detailsForm"><label>Food name<input id="label" required maxlength="80"></label><label>Portions<input id="portions" type="number" required min="1" max="100"></label><label>Food type<select id="type"><option value="">Select food type</option><option>Prepared meal</option><option>Dessert</option><option>Snack</option><option>Fresh produce</option><option>Bakery</option><option>Beverage</option><option>Other</option></select></label>'+tagPicker()+'<label>Possible allergens (donor entry)<input id="allergens" maxlength="160" placeholder="Unknown"></label><small>Check ingredients yourself. An empty list does not mean allergen-free.</small><label>Halal status (donor declaration)<select id="halal"><option>Unsure</option><option>Halal</option><option>Non-halal</option></select></label></form>',
+    '<button class="primary" form="detailsForm">Review details</button>'+button('cancel','Back'));
   document.querySelector('#label').value=draft.label;document.querySelector('#portions').value=draft.portions;
-  document.querySelector('#detailsForm').onsubmit=e=>{e.preventDefault();const label=document.querySelector('#label').value.trim();if(!label){status.textContent='Enter a food name.';return}draft.label=label;draft.portions=Number(document.querySelector('#portions').value);correction()};
-  on('cancel',review);
+  const fields=['type','allergens','halal'];
+  for(const f of fields)document.getElementById(f).value=draft[f]||'';
+  const name=document.querySelector('#label');
+  const type=document.querySelector('#type');
+  const boxes=[...document.querySelectorAll('input[name="foodTag"]')];
+  const selectTags=tags=>boxes.forEach(box=>{box.checked=tags.includes(box.value)});
+  const selectedTags=()=>boxes.filter(box=>box.checked).map(box=>box.value);
+  selectTags((draft.categories||'').split(', '));
+  let customTags=Boolean(draft.customTags);
+  for(const box of boxes)box.onchange=()=>{customTags=true;explain()};
+  const mapping=document.querySelector('#mapping');
+  let customType=Boolean(draft.customType);
+  type.onchange=()=>{customType=Boolean(type.value)};
+  let previous=mapFood(name.value);
+  function explain(){
+    mapping.textContent=customTags ? 'Your selection is kept when you edit the name.'
+      : previous.type ? 'Suggested from the name. Tap to select or deselect.'
+      : 'Select all that apply.';
+  }
+  explain();
+  name.addEventListener('input',()=>{
+    const next=mapFood(name.value);
+    // Only replace automatic values. Preserve changes the donor entered.
+    if(!customType)type.value=next.type;
+    if(!customTags)selectTags(next.categories);
+    previous=next;
+    explain();
+  });
+  document.querySelector('#detailsForm').onsubmit=e=>{e.preventDefault();const label=document.querySelector('#label').value.trim();if(!label){status.textContent='Enter a food name.';return}for(const f of fields)draft[f]=document.getElementById(f).value.trim();draft.categories=selectedTags().join(', ');draft.customTags=customTags;draft.customType=customType;draft.label=label;draft.portions=Number(document.querySelector('#portions').value);correction()};
+  on('cancel',fromConfirmation?correction:review);
 }
 function correction(){
-  task('Check your correction','Review the name and details before placing your food.',previewPhoto()+card(escape(draft.label),'<p>Original suggestion: '+escape(draft.suggestion||'Manually labelled')+'</p>','forest','Donor correction')+card('Donor-confirmed details','<p>'+draft.portions+' portions</p>','sage'),button('continue','Confirm label and continue',true)+button('edit','Edit food name'));
+  task('Check your food details','Review the name and details before placing your food.',previewPhoto()+card(escape(draft.label),'<p>Original suggestion: '+escape(draft.suggestion||'Manually labelled')+'</p>','forest','Food label')+card('Donor-confirmed details',foodDetails(draft)+'<p>'+portionText(draft.portions)+'</p>','sage'),button('continue','Confirm label and continue',true)+button('edit','Edit food details'));
   on('continue',placement);on('edit',editLabel);
 }
 function placement(){
-  task('Place your donation','Checked in at SS15 · Neighbour A',card(escape(draft.label),'<p>'+draft.portions+' portions</p>','forest','Your pending label')+
+  task('Place your donation','Checked in at SS15 · Neighbour A',card(escape(draft.label),'<p>'+portionText(draft.portions)+'</p>','forest','Your pending label')+
     card('Close the fridge door','<p>Place your container on the shelf and close the door. We’ll check it against your food label.</p>','sage'),
     button('placed','I placed the food and closed the door',true));
   on('placed',publish);
@@ -273,7 +319,7 @@ async function publish(){
     const batch=await api('/api/batches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...draft,match:'clear'})});
     if(version!==screenVersion)return;
     task(outcomeIcon('published')+'Donation recorded','One clear camera match published your pending post.',
-      card(escape(batch.label)+' · '+escape(batch.code.slice(0,8).toUpperCase()),'<p>'+batch.portions+' portions · '+batch.fridge+'</p>'+link('batch/'+batch.code,'Open published batch'),'forest','Published batch')+
+      card(escape(batch.label)+' · '+escape(batch.code.slice(0,8).toUpperCase()),'<p>'+portionText(batch.portions)+' · '+batch.fridge+'</p>'+link('batch/'+batch.code,'Open published batch'),'forest','Published batch')+
       card('Camera matched','<p>The new shelf object matched your pending label automatically.</p>','sage')+
       card('Unverified by host','<p>The batch is waiting for an in-person stock check.</p>'),
       link('fridge/'+batch.fridge,'View public fridge profile')+link('home','Return to donor workspace'));
@@ -287,10 +333,10 @@ async function route(){
   try{
     if(page==='fridge'&&fridges.includes(id)){
       const rows=await api('/api/fridge/'+id);if(version!==screenVersion)return;
-      screen('Visitor fridge profile',id+' Community Fridge','<p>'+(id==='SS15'?'Jalan SS15/4':'SS18, Subang Jaya')+' · Open 24 hours</p>'+card('Fridge Details','<p>Donor drop-offs appear here after confirmation. Each batch shows its source and quantity.</p>')+'<section><h2>Food at this fridge</h2>'+(rows.length?rows.map(b=>'<section><h2>'+escape(b.label)+'</h2>'+b.portions+' portions · Donor confirmed<p><code>'+b.code+'</code></p>'+link('batch/'+b.code,'Open batch')+'</section>').join(''):'<p>No confirmed donations yet.</p>')+'</section>'+link('home','Donor workspace')+footer());
+      screen('Visitor fridge profile',id+' Community Fridge','<p>'+(id==='SS15'?'Jalan SS15/4':'SS18, Subang Jaya')+' · Open 24 hours</p>'+card('Fridge Details','<p>Donor drop-offs appear here after confirmation. Each batch shows its source and quantity.</p>')+'<section><h2>Food at this fridge</h2>'+(rows.length?rows.map(b=>'<section><h2>'+escape(b.label)+'</h2>'+portionText(b.portions)+' · Donor confirmed<p><code>'+b.code+'</code></p>'+link('batch/'+b.code,'Open batch')+'</section>').join(''):'<p>No confirmed donations yet.</p>')+'</section>'+link('home','Donor workspace')+footer());
     }else{
       const b=await api('/api/batch/'+encodeURIComponent(id));if(version!==screenVersion)return;
-      screen('Public batch record',escape(b.label),'<section>'+(b.photo?'<img alt="Donor food photo" src="'+b.photo+'">':'')+'<h2>'+b.fridge+' Community Fridge</h2>'+b.portions+' portions<p>Batch <code>'+b.code+'</code></p><small>Donor confirmed · Unverified by host</small></section>'+link('fridge/'+b.fridge,'View fridge profile')+link('home','Donor workspace'));
+      screen('Public batch record',escape(b.label),'<section>'+(b.photo?'<img alt="Donor food photo" src="'+b.photo+'">':'')+'<h2>'+b.fridge+' Community Fridge</h2>'+foodDetails(b)+portionText(b.portions)+'<p>Batch <code>'+b.code+'</code></p><small>Donor confirmed · Unverified by host</small></section>'+link('fridge/'+b.fridge,'View fridge profile')+link('home','Donor workspace'));
     }
   }catch(err){if(version===screenVersion)screen('Visitor view','Record unavailable','<p>'+escape(err.message)+'</p>'+link('home','Return to workspace'))}
 }

@@ -1,5 +1,6 @@
+import {mapFood} from './food-groups.mjs';
 import {spawn} from 'node:child_process';
-import {readFile} from 'node:fs/promises';
+
 import {fileURLToPath} from 'node:url';
 
 let running = false;
@@ -12,12 +13,13 @@ export async function recognise(req,res,json){
   }
   let input;
   try{input=JSON.parse(raw)}catch{return json(res,400,{error:'Invalid image.'})}
-  if(typeof input?.photo!=='string' || (input.photo && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(input.photo)))
+  if(typeof input?.photo!=='string' || (!input.photo || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(input.photo)))
     return json(res,400,{error:'Choose a JPEG photo.'});
   if(running)return json(res,429,{error:'Photo recognition is busy.'});
   running=true;
   try{
-    const bytes=input.photo?Buffer.from(input.photo.split(',')[1],'base64'):await readFile(new URL('assets/food.jpg',import.meta.url));
+    const bytes=Buffer.from(input.photo.split(',')[1],'base64');
+    if(bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)return json(res,400,{error:'Choose a JPEG photo.'});
     const python=fileURLToPath(new URL(process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python',import.meta.url));
     const result=await new Promise((resolve,reject)=>{
       const worker=spawn(python,[fileURLToPath(new URL('classify.py',import.meta.url))],{windowsHide:true,stdio:['pipe','pipe','ignore']});
@@ -29,7 +31,8 @@ export async function recognise(req,res,json){
       worker.on('close',code=>{clearTimeout(timer);if(code===0)resolve(output);else reject(Error('Classifier unavailable'))});
       worker.stdin.end(bytes);
     });
-    json(res,200,JSON.parse(result));
+    const prediction=JSON.parse(result);
+    json(res,200,{...prediction,...mapFood(prediction.label),provider:'Swin Food-101'});
   }catch{json(res,503,{error:'Could not analyse this photo. Retry or enter the food name.'})}
   finally{running=false}
 }
