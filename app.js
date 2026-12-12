@@ -7,7 +7,10 @@ const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const button=(id,label,primary=false)=>'<button id="'+id+'" class="'+(primary?'primary':'')+'">'+label+'</button>';
 const link=(route,label)=>'<a class="action" href="#'+route+'">'+label+'</a>';
 const on=(id,fn)=>document.getElementById(id)?.addEventListener('click',fn);
+let stopScanner;
 function screen(role,title,body){
+  stopScanner?.();
+  stopCue();
   document.body.classList.toggle('public-shell',role==='D01'||role==='D06'||/visitor|public batch/i.test(role));
   screenVersion++;
   status.textContent='';
@@ -15,22 +18,63 @@ function screen(role,title,body){
   document.querySelector('#workspace').textContent=/visitor|public batch/i.test(role)?'Visitor view':'Donor workspace';
   app.querySelector('h1').focus({preventScroll:true});window.scrollTo(0,0);
 }
+// Each note is [frequency in Hz, start offset in seconds, duration in seconds].
+const cues = {
+  checkIn: [[523, 0, .14], [784, .11, .23]],
+  outside: [[440, 0, .24], [294, .26, .32]],
+  suggestion: [[988, 0, .23]],
+  checkLabel: [[740, 0, .12], [587, .15, .19], [740, .36, .14]],
+  verification: [[659, 0, .13], [659, .23, .13]],
+  published: [[523, 0, .2], [659, .13, .2], [784, .26, .21], [1047, .4, .4]],
+  error: [[330, 0, .12], [330, .16, .12], [247, .32, .22]]
+};
+let activeCue;
 function unlockAudio(){
-  if(!enabled)return;
-  const Audio=window.AudioContext||window.webkitAudioContext;
-  if(Audio){audio??=new Audio();if(audio.state==='suspended')audio.resume().catch(()=>{});}
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!enabled || !Context) return;
+  try {
+    audio ??= new Context();
+    if (audio.state !== 'running') audio.resume().catch(()=>{});
+  } catch {
+    // Visual feedback remains available if the browser blocks audio.
+  }
 }
-document.addEventListener('click',unlockAudio);
-sound.onclick=()=>{enabled=!enabled;sound.textContent=enabled?'Sound on':'Sound off';sound.setAttribute('aria-pressed',String(enabled))};
-function tone(success){
-  if(!enabled||!audio)return;
-  (success?[523,784]:[392,330]).forEach((hz,i)=>{
-    const start=audio.currentTime+i*.15,osc=audio.createOscillator(),gain=audio.createGain();
-    osc.frequency.value=hz;gain.gain.setValueAtTime(.0001,start);
-    gain.gain.exponentialRampToValueAtTime(.095,start+.02);
-    gain.gain.exponentialRampToValueAtTime(.0001,start+.14);
-    osc.connect(gain).connect(audio.destination);osc.start(start);osc.stop(start+.15);
-  });
+document.addEventListener('click', unlockAudio, true);
+function stopCue(){
+  activeCue?.disconnect();
+  activeCue = null;
+}
+sound.onclick = () => {
+  enabled = !enabled;
+  sound.textContent = enabled ? 'Sound on' : 'Sound off';
+  sound.setAttribute('aria-pressed', String(enabled));
+  if (enabled) unlockAudio();
+  else stopCue();
+};
+function playCue(name){
+  const notes = cues[name];
+  const duration = Math.max(...notes.map(([, offset, length]) => offset + length));
+  app.style.setProperty('--cue-time', duration + 's');
+  app.querySelector('[data-feedback]')?.classList.add('playing');
+  if (!enabled || !audio || audio.state === 'closed') return;
+  stopCue();
+  const output = audio.createGain();
+  activeCue = output;
+  output.connect(audio.destination);
+  const now = audio.currentTime;
+  for (const [frequency, offset, duration] of notes){
+    const start = now + offset;
+    const oscillator = audio.createOscillator();
+    const envelope = audio.createGain();
+    oscillator.type = ['outside','error','verification'].includes(name) ? 'triangle' : 'sine';
+    oscillator.frequency.value = frequency;
+    envelope.gain.setValueAtTime(0, start);
+    envelope.gain.linearRampToValueAtTime(.12, start + .012);
+    envelope.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    oscillator.connect(envelope).connect(output);
+    oscillator.start(start);
+    oscillator.stop(start + duration);
+  }
 }
 async function api(url,options){
   const res=await fetch(url,options),data=await res.json();
@@ -46,7 +90,7 @@ function card(title,description,kind='',caption=''){
 function task(title,intro,content,actions,context=draft.fridge+' / Donor drop-off'){
   screen(context,title,'<p class="lead">'+intro+'</p><div class="task-content">'+content+'</div><div class="task-actions">'+actions+'</div>');
 }
-const previewPhoto=()=>'<img class="food-shot" alt="'+(draft.photo?'Your donation':'Sample nasi lemak')+'" src="'+(draft.photo||'/assets/food.jpg')+'">';
+const previewPhoto=()=>'<img class="food-shot" alt="Your donation" src="'+draft.photo+'">';
 const footer=()=>card('Shared food. Shared responsibility.','<p>WeFridge connects neighbours, donors and fridge hosts through clear, timestamped information. Food is collected directly from community fridges.</p><small>SDG 2 · Zero Hunger　 /　 SDG 12 · Responsible Consumption and Production</small>','project-footer');
 async function home(){
   screen('D01','Your donor workspace','<p>Neighbour A · Household donor</p>'+button('scan','Scan fridge QR',true)
@@ -72,52 +116,90 @@ async function canvasFrom(file,width){
     canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);return canvas;
   }finally{URL.revokeObjectURL(url)}
 }
+function fridgeFromCanvas(canvas){
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
+  const match=window.jsQR(pixels.data,pixels.width,pixels.height);
+  return fridges.find(id=>match?.data==='wefridge:'+id);
+}
 function scanner(){
-  screen('D06','Scan the fridge QR','<p>Scan the QR sticker to identify the fridge. Adding food requires a location check within 100 m.</p><section><img class="scene" src="/assets/guide.jpg" alt="Fridge sticker scanning guide"><h2>Locate the fridge QR</h2><p>Centre the fridge sticker in the guide.</p></section><label class="capture">Scan fridge QR<input id="qr" type="file" accept="image/*" capture="environment"></label><details><summary>QR stickers and sample fridges</summary><a href="/stickers.html" target="_blank" rel="noopener">Open printable QR stickers</a><p>Choose a fridge for the classroom demonstration.</p>'+fridges.map(id=>button(id,id+' sample')).join('')+'</details>'+link('home','Donor workspace'));
-  for(const id of fridges)on(id,()=>identified(id));
+  screen('D06','Scan the fridge QR','<p>Scan a QR sticker to identify the fridge and check whether you’re within 100 m of it.</p><section><img id="guide" class="scene" src="/assets/guide.jpg" alt="Fridge sticker scanning guide"><video id="preview" muted autoplay playsinline hidden aria-label="Live QR scanner"></video><h2>Locate the fridge QR</h2><p id="hint" role="status">Keep the entire QR code in view.</p></section>'+button('start-camera','Scan fridge QR',true)+link('home','Donor workspace'));
   const version=screenVersion;
-  document.querySelector('#qr').onchange=async e=>{
-    if(!e.target.files.length)return;
+  const video=document.getElementById('preview'),guide=document.getElementById('guide');
+  const viewfinder = document.createElement('div');
+  viewfinder.className = 'viewfinder';
+  video.replaceWith(viewfinder);
+  viewfinder.append(video);
+  viewfinder.insertAdjacentHTML('beforeend','<div class="qr-frame" aria-hidden="true"><i class="scan-line"></i></div>');
+  const start=document.getElementById('start-camera'),hint=document.getElementById('hint');
+  const canvas=document.createElement('canvas');
+  let stream,timer;
+  function stop(){
+    clearTimeout(timer);
+    stream?.getTracks().forEach(track=>track.stop());
+    stream=null;
+    video.srcObject=null;
+    video.hidden=true;
+    guide.hidden=false;
+    start.disabled=false;
+  }
+  stopScanner=()=>{stop();window.removeEventListener('pagehide',stop);stopScanner=null};
+  window.addEventListener('pagehide',stop);
+
+  function readFrame(){
+    if(version!==screenVersion||!stream)return;
+    if(video.readyState>=2&&video.videoWidth){
+      const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
+      canvas.width=Math.round(video.videoWidth*scale);
+      canvas.height=Math.round(video.videoHeight*scale);
+      canvas.getContext('2d',{willReadFrequently:true}).drawImage(video,0,0,canvas.width,canvas.height);
+      const id=fridgeFromCanvas(canvas);
+      if(id)return identified(id);
+    }
+    timer=setTimeout(readFrame,160);
+  }
+  start.onclick=async()=>{
+    start.disabled=true;
     try{
-      const canvas=await canvasFrom(e.target.files[0],1280),ctx=canvas.getContext('2d');
-      const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
-      const match=window.jsQR(pixels.data,pixels.width,pixels.height);
-      const id=fridges.find(id=>match?.data==='wefridge:'+id);
-      if(!id)throw Error('No WeFridge sticker recognised. Centre the whole QR and try again.');
-      if(version===screenVersion)identified(id);
-    }catch(err){if(version===screenVersion)status.textContent=err.message}
+      const opened=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+      if(version!==screenVersion){opened.getTracks().forEach(track=>track.stop());return}
+      stream=opened;video.srcObject=stream;video.hidden=false;guide.hidden=true;
+      await video.play();
+      hint.textContent='Hold your camera steady over the QR code. It will scan automatically.';
+      readFrame();
+    }catch{
+      if(version===screenVersion){stop();hint.textContent='Camera unavailable. Allow camera access in Safari, then tap Scan fridge QR again.'}
+    }
   };
+}
+function outcomeIcon(kind){
+  const mark = kind === 'outside'
+    ? '<path d="M20 5 37 35H3Z"/><path d="M20 16v8m0 5v.2"/>'
+    : '<circle cx="20" cy="20" r="17"/><path class="tick" d="m11 20 6 6 12-13"/>';
+  const confetti = kind === 'published'
+    ? Array.from({length:12},(_,i)=>'<i style="--angle:'+i*30+'deg"></i>').join('')
+    : '';
+  return '<span data-feedback aria-hidden="true" class="outcome '+kind+'"><svg viewBox="0 0 40 40">'+mark+'</svg>'+confetti+'</span>';
 }
 function identified(id){
   draft={fridge:id,visit:crypto.randomUUID(),photo:'',label:'',suggestion:'',portions:5};
-  screen('Fridge identified',id+' Community Fridge','<p>Check in within 100 metres. Your coordinates are used once and never saved.</p>'+button('gps','Check my location',true)+'<details><summary>Classroom location test</summary>'+button('near','Simulate within 100 m')+button('far','Simulate outside 100 m')+'</details>'+button('again','Scan again'));
-  on('again',scanner);on('near',()=>{draft.check='demo';foodPhoto()});on('far',()=>warning());
-  const version=screenVersion;
-  on('gps',async()=>{
-    try{
-      const coords=(await api('/api/locations'))[id];
-      if(!coords)throw Error('A verified fridge location has not been configured. Use the classroom location test.');
-      if(!navigator.geolocation)throw Error('Location unavailable. Check browser permissions.');
-      const pos=await new Promise((ok,fail)=>navigator.geolocation.getCurrentPosition(ok,fail,{enableHighAccuracy:true,timeout:12000,maximumAge:0}));
-      if(version!==screenVersion)return;
-      const rad=x=>x*Math.PI/180,[lat,lon]=coords,{latitude,longitude}=pos.coords;
-      const a=Math.sin(rad(latitude-lat)/2)**2+Math.cos(rad(lat))*Math.cos(rad(latitude))*Math.sin(rad(longitude-lon)/2)**2;
-      if(12742000*Math.asin(Math.min(1,Math.sqrt(a)))>100)return warning();
-      draft.check='location';foodPhoto();
-    }catch(err){if(version===screenVersion)status.textContent=err.message||'Location unavailable. Try again.'}
-  });
-}
-function warning(){
-  screen('Check-in','Outside the check-in area','<section class="warning">Move within 100 m of '+draft.fridge+' before posting food.</section>'+button('retry','Retry check-in'));
-  on('retry',()=>identified(draft.fridge));tone(false);
+  if(id==='SS18'){
+    screen('Fridge check-in','SS18 Community Fridge','<section class="warning" role="alert">'+outcomeIcon('outside')+'<h2>Outside the 100 m drop-off area</h2><p>You’re too far from SS18 to post food. Scan the QR code at a nearby fridge to continue.</p></section>'+button('again','Scan another fridge',true)+link('home','Donor workspace'));
+    playCue('outside');
+  }else{
+    draft.check='demo';
+    screen('Fridge check-in','SS15 Community Fridge',card(outcomeIcon('inside')+'Within 100 m','<p>You can drop off food at this fridge.</p>','forest')+button('continue','Continue to food photo',true)+button('again','Scan another fridge'));
+    on('continue',foodPhoto);playCue('checkIn');
+  }
+  on('again',scanner);
 }
 function foodPhoto(){
   task('Take a food photo','Within 100 m · '+draft.fridge+' Community Fridge',
-    card('You’re at the right fridge','<p>Location is used once at check-in. Coordinates are not stored.</p>','forest','Check-in verified')
-    +card('Camera preview','<p>Frame the food inside its container, then take the photo.</p>','sage')+previewPhoto(),
-    '<label class="capture">Take photo<input id="food" type="file" accept="image/*" capture="environment"></label>'+button('back','Back to fridge')+'<details><summary>Demo photo</summary>'+button('sample','Continue with demo food')+'</details>');
+    card('You’re at the right fridge','<p>Your donation will appear on the SS15 Community Fridge page once confirmed.</p>','forest','Check-in verified')
+    +card('Food photo','<p>Frame the food inside its container, then take the photo.</p>','sage')
+    +'<div class="photo-placeholder"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Your photo will appear here</span></div>',
+    '<label class="capture">Take photo<input id="food" type="file" accept="image/*" capture="environment"></label>'+button('back','Back to fridge'));
   on('back',()=>identified(draft.fridge));
-  on('sample',()=>{draft.photo='';reviewPhoto()});
   const version=screenVersion;
   document.querySelector('#food').onchange=async e=>{
     if(!e.target.files.length)return;
@@ -125,27 +207,38 @@ function foodPhoto(){
   };
 }
 function reviewPhoto(){
-  task('Review your photo','Within 100 m · '+draft.fridge+' Community Fridge',card('You’re at the right fridge','<p>Location is used once at check-in. Coordinates are not stored.</p>','forest','Check-in verified')+card(draft.photo?'Your food photo':'Sample food photo','<p>Use the photo below to create a pending label.</p>','sage')+previewPhoto(),button('use','Use this food photo',true)+button('retryPhoto','Retake photo'));
+  task('Review your photo','Within 100 m · '+draft.fridge+' Community Fridge',card('You’re at the right fridge','<p>Your donation will appear on the SS15 Community Fridge page once confirmed.</p>','forest','Check-in verified')+card('Your food photo','<p>Use the photo below to create a pending label.</p>','sage')+previewPhoto(),button('use','Use this food photo',true)+button('retryPhoto','Retake photo'));
   on('use',analysePhoto);on('retryPhoto',foodPhoto);
 }
 async function analysePhoto(){
-  draft.label='';draft.suggestion='';
-  task('Identifying the food','Checking your photo against food categories.',previewPhoto(),button('manual','Enter food name manually'));
+  draft.label='';draft.suggestion='';draft.score=null;
+  task('Identifying the food','Checking your photo against food categories.',
+    '<div class="analysing">'+previewPhoto()+'<i class="scan-line" aria-hidden="true"></i></div>',
+    button('manual','Enter food name manually'));
   on('manual',editLabel);
   const version=screenVersion;
   try{
     const result=await api('/api/recognise',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo:draft.photo})});
     if(version!==screenVersion)return;
     draft.suggestion=result.label;draft.score=result.score;draft.label=result.label;review();
+    playCue(result.score < 0.5 ? 'checkLabel' : 'suggestion');
   }catch(err){
     if(version!==screenVersion)return;
     task('Review the food label',escape(err.message),previewPhoto(),button('manual','Enter food name',true)+button('retry','Try recognition again'));
-    on('manual',editLabel);on('retry',analysePhoto);
+    on('manual',editLabel);on('retry',analysePhoto);playCue('error');
   }
 }
+function confidenceBar(){
+  if (!draft.suggestion || !Number.isFinite(draft.score)) return '';
+  const percent = Math.floor(Math.min(1, Math.max(0, draft.score)) * 100);
+  return '<div data-feedback class="confidence"><div>AI confidence <strong>'+percent+'%</strong></div>'+
+    '<div class="track" aria-hidden="true"><div style="width:'+percent+'%"></div></div></div>';
+}
 function review(){
+  const uncertain = draft.suggestion && draft.score < 0.5;
+  const guidance = uncertain ? 'Low confidence. Check the food name before continuing.' : 'Check the suggested name against your food.';
   task('Review the food label','Compare the suggested name with the food you brought.',previewPhoto()
-    +card(escape(draft.suggestion||'No suggestion'),draft.score<0.5?'<p>Uncertain match. Check the food name before continuing.</p>':'<p>Check the suggested name against your food.</p>','forest','AI suggestion')
+    +card(escape(draft.suggestion||'No suggestion'),confidenceBar()+'<p>'+guidance+'</p>',uncertain?'warning':'forest','AI suggestion')
     +card('Donor’s label','<p>'+draft.portions+' portions</p>','sage'),
     (draft.suggestion?button('correct','Use suggested name',true):'')+button('custom','Edit food details')+button('retake','Back to photo'));
   on('correct',()=>{draft.label=draft.suggestion;correction()});on('custom',editLabel);on('retake',reviewPhoto);
@@ -159,46 +252,33 @@ function editLabel(){
 }
 function correction(){
   task('Check your correction','Review the name and details before placing your food.',previewPhoto()+card(escape(draft.label),'<p>Original suggestion: '+escape(draft.suggestion||'Manually labelled')+'</p>','forest','Donor correction')+card('Donor-confirmed details','<p>'+draft.portions+' portions</p>','sage'),button('continue','Confirm label and continue',true)+button('edit','Edit food name'));
-  on('continue',scenario);on('edit',editLabel);
+  on('continue',placement);on('edit',editLabel);
 }
-function scenario(){
-  task('Camera-assisted drop-off','Your location check is complete. Choose a sample visit to try the shelf match.',
-    card('One pending label','<p>One pending food label belongs to this visit.</p>','forest','Demo / Clear match')+
-    card('Two similar containers','<p>The camera will ask which container you placed.</p>','sage','Demo / Uncertain match'),
-    button('clear','Try clear match',true)+button('uncertain','Try uncertain match'));
-  on('clear',()=>placement(false));on('uncertain',()=>placement(true));
+function placement(){
+  task('Place your donation','Checked in at SS15 · Neighbour A',card(escape(draft.label),'<p>'+draft.portions+' portions</p>','forest','Your pending label')+
+    card('Close the fridge door','<p>Place your container on the shelf and close the door. We’ll check it against your food label.</p>','sage'),
+    button('placed','I placed the food and closed the door',true));
+  on('placed',publish);
 }
-function placement(uncertain){
-  task('Place your donation','Verified check-in · Neighbour A',card(escape(draft.label),'<p>'+draft.portions+' portions</p>','forest','Your pending label')+
-    (uncertain?card('Vegetable rice','<p>Earlier pending donation · 4 portions</p>'):'')+
-    card('Close the fridge door','<p>Place one labelled batch on the shelf. Closing the door checks it against your pending label.</p>','sage'),
-    button('placed','I placed the food and closed the door',true)+button('edit','Back to demo visits'));
-  on('edit',scenario);on('placed',()=>uncertain?choices():publish(false,false));
-}
-function choices(){
-  task('Which batch did you place?','One new container appeared. Two pending labels look similar.',card('Match needs your help','<p>Choose the label on the container you just placed. Both posts are still pending.</p>','forest','Shelf match'),button('current',escape(draft.label)+' · '+draft.portions+' portions')+button('earlier','Vegetable rice · 4 portions (earlier donation)')+button('pending','Leave pending'));
-  tone(false);
-  for(const [id,earlier] of [['current',false],['earlier',true]])on(id,()=>{
-    task('Confirm your match','Check this label against the container before publishing.',card(escape(earlier?'Vegetable rice':draft.label),'<p>'+(earlier?4:draft.portions)+' portions · '+draft.fridge+'</p>','forest','Selected label')+card('Only this post will go live','<p>The other donation stays pending until its own drop-off.</p>','sage'),button('publish','Confirm and publish',true)+button('choose','Choose a different label'));
-    on('publish',()=>publish(true,earlier));on('choose',choices);
-  });
-  on('pending',()=>{screen('Donor workspace','Match left pending','<p>No public batch was created.</p>'+button('resume','Return to label choices')+link('fridge/'+draft.fridge,'View fridge profile'));on('resume',choices)});
-}
-async function publish(confirmed,earlier){
+async function publish(){
   if(busy)return;busy=true;
   const version=screenVersion;
   app.querySelectorAll('button').forEach(b=>b.disabled=true);
   try{
-    const batch=await api('/api/batches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...draft,label:earlier?'Vegetable rice':draft.label,portions:earlier?4:draft.portions,photo:earlier?'':draft.photo,match:confirmed?'confirmed':'clear'})});
+    const placed = document.getElementById('placed');
+    placed.textContent = 'Verifying your donation…';
+    playCue('verification');
+    await new Promise(resolve => setTimeout(resolve, 800));
+    if (version !== screenVersion) return;
+    const batch=await api('/api/batches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...draft,match:'clear'})});
     if(version!==screenVersion)return;
-    task('Donation recorded',confirmed?'Your selection published the matched post.':'One clear camera match published your pending post.',
+    task(outcomeIcon('published')+'Donation recorded','One clear camera match published your pending post.',
       card(escape(batch.label)+' · '+escape(batch.code.slice(0,8).toUpperCase()),'<p>'+batch.portions+' portions · '+batch.fridge+'</p>'+link('batch/'+batch.code,'Open published batch'),'forest','Published batch')+
-      card(confirmed?'Donor confirmed match':'Camera matched',confirmed?'<p>You identified the new container.</p>':'<p>The new shelf object matched your pending label automatically.</p>','sage')+
+      card('Camera matched','<p>The new shelf object matched your pending label automatically.</p>','sage')+
       card('Unverified by host','<p>The batch is waiting for an in-person stock check.</p>'),
-      link('fridge/'+batch.fridge,'View public fridge profile')+button('replay','Replay from QR scan',true)+link('home','Return to donor workspace'));
-    on('replay',scanner);
-    tone(true);
-  }catch(err){status.textContent=err.message;app.querySelectorAll('button').forEach(b=>b.disabled=false)}finally{busy=false}
+      link('fridge/'+batch.fridge,'View public fridge profile')+link('home','Return to donor workspace'));
+    playCue('published');
+  }catch(err){if(version!==screenVersion)return;document.getElementById('placed').textContent='Retry drop-off';status.textContent=err.message;playCue('error');app.querySelectorAll('button').forEach(b=>b.disabled=false)}finally{busy=false}
 }
 async function route(){
   const [page,id]=location.hash.slice(1).split('/');

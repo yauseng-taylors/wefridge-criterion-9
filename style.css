@@ -43,9 +43,59 @@ main:has(#recent)>button:not(.primary){color:var(--orange)}
 .forest{background:#25583c;border:0;color:white}.forest p{color:#ffefdc}.forest .kicker{color:#ffd99c}
 .sage{background:#e2efdf;border:0}
 .food-shot{display:block;width:100%;height:150px;object-fit:cover;border-radius:14px}
+.photo-placeholder{min-height:150px;display:grid;place-content:center;justify-items:center;gap:8px;border:1px dashed #ad9273;border-radius:14px;background:#fff7eb;color:#67503c;text-align:center}
 .task-actions{margin-top:auto;display:grid;gap:8px}
 .task-actions>*{margin:0}
 .task-actions>a:first-child{background:var(--orange);color:white}
 .task-actions details{padding:9px 12px}
 .panel .action{margin-bottom:0}
 
+video#preview{width:100%;max-height:48vh;object-fit:contain;background:#191913;border-radius:12px}#guide[hidden],#preview[hidden]{display:none}
+
+/* The guide follows the visible camera feed and never intercepts taps. */
+.viewfinder,.analysing{position:relative;overflow:hidden;border-radius:14px}
+.viewfinder:has(video[hidden]){display:none}
+.viewfinder{margin-bottom:12px;background:#191913}
+#preview:not([hidden]){display:block}
+.qr-frame{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:min(68%,34vh);aspect-ratio:1;pointer-events:none;
+  border-radius:12px;box-shadow:0 0 0 100vmax #17100754;
+  --edge:linear-gradient(#fff9ee,#fff9ee);
+  background:var(--edge) left top,var(--edge) right top,var(--edge) left bottom,var(--edge) right bottom,
+    var(--edge) left top,var(--edge) right top,var(--edge) left bottom,var(--edge) right bottom;
+  background-size:26px 4px,26px 4px,26px 4px,26px 4px,4px 26px,4px 26px,4px 26px,4px 26px;
+  background-repeat:no-repeat;
+}
+.scan-line{position:absolute;left:4%;right:4%;top:50%;height:3px;border-radius:3px;background:#acffad;box-shadow:0 0 9px #45d77f,0 1px 3px #143b2f}
+.analysing .scan-line{background:#ffe1a8;box-shadow:0 0 8px #ff872d,0 1px 3px #58280b}
+.outcome{display:block;position:relative;width:40px;height:40px;margin-bottom:10px;color:#b6f6bf}
+.outcome svg{display:block;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.outside{color:var(--orange)}
+.published{color:var(--green);margin:18px auto}
+h1:has(.published){text-align:center}
+.published i{position:absolute;top:50%;left:50%;width:5px;height:9px;border-radius:2px;background:var(--orange);opacity:0}
+.published i:nth-child(3n){background:#397952}
+.published i:nth-child(3n+1){background:#db9321}
+.confidence{margin:12px 0;font-size:14px}
+.confidence>div:first-child{display:flex;justify-content:space-between}
+.track{height:8px;margin-top:6px;border-radius:6px;overflow:hidden;background:#ffffff45}
+.track div{height:100%;background:#b6f6bf;border-radius:inherit;transform-origin:left}
+.warning .track{background:#efddc3}
+.warning .track div{background:var(--orange)}
+@media (prefers-reduced-motion:no-preference){
+  .scan-line{animation:sweep 1.65s ease-in-out infinite alternate}
+  .playing .tick{stroke-dasharray:28;animation:draw-tick var(--cue-time) ease-out}
+  .playing.outside{animation:shake var(--cue-time) ease-out}
+  .playing.published i{animation:burst var(--cue-time) ease-out}
+  .playing.confidence .track div{animation:fill-meter var(--cue-time) ease-out}
+}
+@keyframes sweep{from{top:8%}to{top:90%}}
+@keyframes draw-tick{0%{stroke-dashoffset:28}75%,100%{stroke-dashoffset:0}}
+@keyframes shake{20%,60%{transform:translateX(-4px)}40%,80%{transform:translateX(4px)}}
+@keyframes burst{
+  0%,35%{opacity:0;transform:rotate(var(--angle)) translateY(-20px)}
+  48%{opacity:1}
+  100%{opacity:0;transform:rotate(var(--angle)) translateY(-46px) rotate(100deg)}
+}
+@keyframes fill-meter{from{transform:scaleX(0)}to{transform:scaleX(1)}}
