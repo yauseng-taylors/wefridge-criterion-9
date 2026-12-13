@@ -32,9 +32,16 @@ async function publish(req,res){
     return json(res,400,{error:'Check the batch details.'});
   const existing=db.prepare('SELECT record FROM batches WHERE visit=?').get(input.visit);
   if(existing)return json(res,200,JSON.parse(existing.record));
+  const {safeUntil}=input;
+  const wallTime=typeof safeUntil==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(safeUntil)
+    ? Date.parse(safeUntil+':00Z') : NaN;
+  // Round-trip the local clock to reject rolled-over dates such as 31 February.
+  if(!Number.isFinite(wallTime)||new Date(wallTime).toISOString().slice(0,16)!==safeUntil||
+     wallTime-8*3600000<=Date.now())
+    return json(res,400,{field:'safeUntil',error:'Choose a future Safe until date and time (MYT).'});
   const detail=value=>typeof value==='string'?value.trim().slice(0,160):'';
   const halal=['Halal','Non-halal'].includes(input.halal)?input.halal:'Unsure';
-  const record={type:detail(input.type),categories:detail(input.categories),allergens:detail(input.allergens),halal,code:randomUUID(),fridge:input.fridge,label:input.label.trim(),portions:input.portions,
+  const record={type:detail(input.type),categories:detail(input.categories),allergens:detail(input.allergens),halal,safeUntil,code:randomUUID(),fridge:input.fridge,label:input.label.trim(),portions:input.portions,
     match:input.match,photo:input.photo,created:new Date().toISOString()};
   db.prepare('INSERT INTO batches VALUES (?,?,?)').run(record.code,input.visit,JSON.stringify(record));
   json(res,201,record);

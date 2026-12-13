@@ -80,7 +80,7 @@ function playCue(name){
 }
 async function api(url,options){
   const res=await fetch(url,options),data=await res.json();
-  if(!res.ok)throw Error(data.error||'Try again.');
+  if(!res.ok)throw Object.assign(Error(data.error||'Try again.'),{field:data.field});
   return data;
 }
 const drawer=document.querySelector('#drawer');
@@ -213,7 +213,7 @@ function reviewPhoto(){
   on('use',analysePhoto);on('retryPhoto',foodPhoto);
 }
 async function analysePhoto(){
-  draft.label='';draft.suggestion='';draft.score=null;draft.provider='';draft.type='';draft.categories='';draft.customTags=false;draft.customType=false;draft.allergens='';draft.halal='Unsure';
+  draft.label='';draft.suggestion='';draft.score=null;draft.provider='';draft.type='';draft.categories='';draft.customTags=false;draft.customType=false;draft.allergens='';draft.halal='Unsure';draft.safeUntil='';
   task('Identifying the food','Checking your photo against food categories.',
     '<div class="analysing">'+previewPhoto()+'<i class="scan-line" aria-hidden="true"></i></div>',
     button('manual','Enter food name manually'));
@@ -241,9 +241,22 @@ function confidenceBar(){
   return '<div data-feedback class="confidence"><div>Food name confidence <strong>'+percent+'%</strong></div>'+
     '<div class="track" aria-hidden="true"><div style="width:'+percent+'%"></div></div></div>';
 }
+// The datetime-local picker represents the fridge's local clock (Malaysia, UTC+8).
+function nextMinuteMYT(){
+  return new Date(Date.now()+8*3600000+60000).toISOString().slice(0,16);
+}
+function deadlineText(value){
+  const date=new Date(value+':00+08:00');
+  const formatted=date.toLocaleString('en-MY',{timeZone:'Asia/Kuala_Lumpur',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true});
+  return formatted+' MYT'+(date.getTime()<=Date.now()?' (expired)':'');
+}
+function deadlineLine(b){
+  return b.safeUntil?'<p><strong>Safe until</strong> · '+escape(deadlineText(b.safeUntil))+'</p>':'';
+}
 function foodDetails(b,confirmed=true){
   const lines=[['Food type',b.type],['Food tags',b.categories],['Possible allergens',b.allergens]];
   if(confirmed&&b.halal)lines.push(['Halal status (donor declaration)',b.halal]);
+  if(confirmed&&b.safeUntil)lines.push(['Safe until',deadlineText(b.safeUntil)]);
   return lines.filter(([,v])=>v).map(([k,v])=>'<p><strong>'+k+'</strong> · '+escape(v)+'</p>').join('');
 }
 function review(){
@@ -262,10 +275,12 @@ function tagPicker(){
 }
 function editLabel(){
   const fromConfirmation=Boolean(document.querySelector('#continue'));
-  task('Edit food details','Check the suggested tags against your ingredients.','<form id="detailsForm"><label>Food name<input id="label" required maxlength="80"></label><label>Portions<input id="portions" type="number" required min="1" max="100"></label><label>Food type<select id="type"><option value="">Select food type</option><option>Prepared meal</option><option>Dessert</option><option>Snack</option><option>Fresh produce</option><option>Bakery</option><option>Beverage</option><option>Other</option></select></label>'+tagPicker()+'<label>Possible allergens (donor entry)<input id="allergens" maxlength="160" placeholder="Unknown"></label><small>Check ingredients yourself. An empty list does not mean allergen-free.</small><label>Halal status (donor declaration)<select id="halal"><option>Unsure</option><option>Halal</option><option>Non-halal</option></select></label></form>',
+  task('Edit food details','Check the suggested tags against your ingredients.','<form id="detailsForm"><label>Food name<input id="label" required maxlength="80"></label><label>Portions<input id="portions" type="number" required min="1" max="100"></label><label>Food type<select id="type"><option value="">Select food type</option><option>Prepared meal</option><option>Dessert</option><option>Snack</option><option>Fresh produce</option><option>Bakery</option><option>Beverage</option><option>Other</option></select></label>'+tagPicker()+'<label>Possible allergens (donor entry)<input id="allergens" maxlength="160" placeholder="Unknown"></label><small>Check ingredients yourself. An empty list does not mean allergen-free.</small><label>Halal status (donor declaration)<select id="halal"><option>Unsure</option><option>Halal</option><option>Non-halal</option></select></label><label>Safe until<input id="safeUntil" type="datetime-local" required aria-describedby="timeHint"></label><small id="timeHint">Choose a future date and time in Malaysia (MYT).</small></form>',
     '<button class="primary" form="detailsForm">Review details</button>'+button('cancel','Back'));
   document.querySelector('#label').value=draft.label;document.querySelector('#portions').value=draft.portions;
-  const fields=['type','allergens','halal'];
+  const deadline=document.getElementById('safeUntil');
+  deadline.min=nextMinuteMYT();
+  const fields=['type','allergens','halal','safeUntil'];
   for(const f of fields)document.getElementById(f).value=draft[f]||'';
   const name=document.querySelector('#label');
   const type=document.querySelector('#type');
@@ -293,7 +308,7 @@ function editLabel(){
     previous=next;
     explain();
   });
-  document.querySelector('#detailsForm').onsubmit=e=>{e.preventDefault();const label=document.querySelector('#label').value.trim();if(!label){status.textContent='Enter a food name.';return}for(const f of fields)draft[f]=document.getElementById(f).value.trim();draft.categories=selectedTags().join(', ');draft.customTags=customTags;draft.customType=customType;draft.label=label;draft.portions=Number(document.querySelector('#portions').value);correction()};
+  document.querySelector('#detailsForm').onsubmit=e=>{e.preventDefault();deadline.min=nextMinuteMYT();if(!deadline.reportValidity())return;const label=document.querySelector('#label').value.trim();if(!label){status.textContent='Enter a food name.';return}for(const f of fields)draft[f]=document.getElementById(f).value.trim();draft.categories=selectedTags().join(', ');draft.customTags=customTags;draft.customType=customType;draft.label=label;draft.portions=Number(document.querySelector('#portions').value);correction()};
   on('cancel',fromConfirmation?correction:review);
 }
 function correction(){
@@ -301,7 +316,7 @@ function correction(){
   on('continue',placement);on('edit',editLabel);
 }
 function placement(){
-  task('Place your donation','Checked in at SS15 · Neighbour A',card(escape(draft.label),'<p>'+portionText(draft.portions)+'</p>','forest','Your pending label')+
+  task('Place your donation','Checked in at SS15 · Neighbour A',card(escape(draft.label),'<p>'+portionText(draft.portions)+'</p>'+deadlineLine(draft),'forest','Your pending label')+
     card('Close the fridge door','<p>Place your container on the shelf and close the door. We’ll check it against your food label.</p>','sage'),
     button('placed','I placed the food and closed the door',true));
   on('placed',publish);
@@ -319,12 +334,20 @@ async function publish(){
     const batch=await api('/api/batches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...draft,match:'clear'})});
     if(version!==screenVersion)return;
     task(outcomeIcon('published')+'Donation recorded','One clear camera match published your pending post.',
-      card(escape(batch.label)+' · '+escape(batch.code.slice(0,8).toUpperCase()),'<p>'+portionText(batch.portions)+' · '+batch.fridge+'</p>'+link('batch/'+batch.code,'Open published batch'),'forest','Published batch')+
+      card(escape(batch.label)+' · '+escape(batch.code.slice(0,8).toUpperCase()),'<p>'+portionText(batch.portions)+' · '+batch.fridge+'</p>'+deadlineLine(batch)+link('batch/'+batch.code,'Open published batch'),'forest','Published batch')+
       card('Camera matched','<p>The new shelf object matched your pending label automatically.</p>','sage')+
       card('Unverified by host','<p>The batch is waiting for an in-person stock check.</p>'),
       link('fridge/'+batch.fridge,'View public fridge profile')+link('home','Return to donor workspace'));
     playCue('published');
-  }catch(err){if(version!==screenVersion)return;document.getElementById('placed').textContent='Retry drop-off';status.textContent=err.message;playCue('error');app.querySelectorAll('button').forEach(b=>b.disabled=false)}finally{busy=false}
+  }catch(err){if(version!==screenVersion)return;
+    if(err.field==='safeUntil'){
+      editLabel();
+      status.textContent=err.message;
+      document.getElementById('safeUntil').focus();
+      playCue('error');
+      return;
+    }
+    document.getElementById('placed').textContent='Retry drop-off';status.textContent=err.message;playCue('error');app.querySelectorAll('button').forEach(b=>b.disabled=false)}finally{busy=false}
 }
 async function route(){
   const [page,id]=location.hash.slice(1).split('/');
@@ -333,7 +356,7 @@ async function route(){
   try{
     if(page==='fridge'&&fridges.includes(id)){
       const rows=await api('/api/fridge/'+id);if(version!==screenVersion)return;
-      screen('Visitor fridge profile',id+' Community Fridge','<p>'+(id==='SS15'?'Jalan SS15/4':'SS18, Subang Jaya')+' · Open 24 hours</p>'+card('Fridge Details','<p>Donor drop-offs appear here after confirmation. Each batch shows its source and quantity.</p>')+'<section><h2>Food at this fridge</h2>'+(rows.length?rows.map(b=>'<section><h2>'+escape(b.label)+'</h2>'+portionText(b.portions)+' · Donor confirmed<p><code>'+b.code+'</code></p>'+link('batch/'+b.code,'Open batch')+'</section>').join(''):'<p>No confirmed donations yet.</p>')+'</section>'+link('home','Donor workspace')+footer());
+      screen('Visitor fridge profile',id+' Community Fridge','<p>'+(id==='SS15'?'Jalan SS15/4':'SS18, Subang Jaya')+' · Open 24 hours</p>'+card('Fridge Details','<p>Donor drop-offs appear here after confirmation. Each batch shows its source and quantity.</p>')+'<section><h2>Food at this fridge</h2>'+(rows.length?rows.map(b=>'<section><h2>'+escape(b.label)+'</h2>'+portionText(b.portions)+' · Donor confirmed'+deadlineLine(b)+'<p><code>'+b.code+'</code></p>'+link('batch/'+b.code,'Open batch')+'</section>').join(''):'<p>No confirmed donations yet.</p>')+'</section>'+link('home','Donor workspace')+footer());
     }else{
       const b=await api('/api/batch/'+encodeURIComponent(id));if(version!==screenVersion)return;
       screen('Public batch record',escape(b.label),'<section>'+(b.photo?'<img alt="Donor food photo" src="'+b.photo+'">':'')+'<h2>'+b.fridge+' Community Fridge</h2>'+foodDetails(b)+portionText(b.portions)+'<p>Batch <code>'+b.code+'</code></p><small>Donor confirmed · Unverified by host</small></section>'+link('fridge/'+b.fridge,'View fridge profile')+link('home','Donor workspace'));
